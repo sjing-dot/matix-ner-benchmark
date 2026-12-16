@@ -1,0 +1,59 @@
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+.conda/
+
+# IDEs and editors
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+
+# macOS
+.DS_Store
+._*
+.Spotlight-V100/
+.Trashes/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+.envrc
+secrets/
+secrets.json
+credentials.json
+*.pem
+*.key
+
+# Local datasets and generated results
+/data/*
+!/data/.gitkeep
+/results/*
+!/results/.gitkeep
+
+# Downloaded model weights and caches
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.h5
+*.gguf
+.cache/
+.huggingface/
+huggingface/
+models/cache/
+models/weights/
+models/checkpoints/
