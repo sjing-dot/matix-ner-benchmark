@@ -44,8 +44,13 @@ class GLiNERModel(BaseNERModel):
             message, list(slots), threshold=self.threshold,
             flat_ner=self.flat_ner, multi_label=self.multi_label,
         )
+        return self.format_spans(inputs, slots, entities)
+
+    @staticmethod
+    def format_spans(inputs: NERInput, slots: dict[str, str], entities) -> NEROutput:
+        message = inputs.message
         # Each slot owns its offsets. Different labels may share the same span.
-        spans = {slot: set() for slot in labels}
+        spans = {slot: set() for slot in inputs.to_extract}
         for entity in entities:
             label = entity["label"]
             start, end = entity["start"], entity["end"]
