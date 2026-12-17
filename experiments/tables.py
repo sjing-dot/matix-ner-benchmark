@@ -63,7 +63,7 @@ def core(s):
             pct(m["inference_failure_rate"])]
 
 
-def chart(name, title, series, x, y):
+def chart(name, title, series, x, y, *, directory=OUT):
     svg = ['<svg xmlns="http://www.w3.org/2000/svg" width="820" height="455" viewBox="0 0 820 455">',
            '<rect width="100%" height="100%" fill="#fafbfd"/>',
            '<g font-family="system-ui,sans-serif" font-size="13" fill="#172944">',
@@ -82,7 +82,7 @@ def chart(name, title, series, x, y):
             svg.append(f'<circle cx="{a}" cy="{b}" r="3.7" fill="{color}"><title>{label} · {t:.2f}</title></circle>')
         svg.append(f'<text x="{70+245*i}" y="429" font-weight="bold" fill="{color}">{label}</text>')
     svg.append("</g></svg>")
-    (OUT/(name+".svg")).write_text("\n".join(svg))
+    (directory/(name+".svg")).write_text("\n".join(svg))
 
 
 def sweeps(configs):

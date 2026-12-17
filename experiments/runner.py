@@ -10,7 +10,7 @@ import torch
 from evaluation.evaluator import build_input, build_report, evaluate, load_dataset
 from experiments.partition import OUT, ROOT, data
 from models.base import BaseNERModel
-from models.gliner import GLiNERModel, MODEL_ID, REVISION
+from models.context import prepare
 from models.label_mapping import build_labels
 from run import WARMUP
 
@@ -42,31 +42,16 @@ def mapping(x, c):
     return translate(x, c)
 
 
-def prepare(x, mode, splitter, limit):
-    if mode not in ("prepend", "append") or not x.previously_extracted:
-        return x.message, 0
-    history = json.dumps({k:v.value for k,v in x.previously_extracted.items()},
-                         sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    while history:
-        prefix = "Previous context: " + history + "\nCurrent message: "
-        text, offset = ((prefix + x.message, len(prefix)) if mode == "prepend"
-                        else (x.message + "\nPrevious context: " + history, 0))
-        if len(list(splitter(text))) <= limit:
-            return text, offset
-        history = history[:len(history)//2]
-    return x.message, 0
-
-
 def current(entities, offset, length):
     return [dict(e, start=e["start"]-offset, end=e["end"]-offset)
             for e in entities if offset <= e["start"] < e["end"] <= offset+length]
 
 
 class Trial(BaseNERModel):
-    name = MODEL_ID
 
     def __init__(self, adapter, config):
         self.adapter = adapter
+        self.name = adapter.name
         self.config = config
         self.trace = []
 
@@ -96,8 +81,8 @@ def rank(report):
             m["sample_exact_match_accuracy"], -report["latency"]["mean_ms"])
 
 
-def run(adapter, config, records, part, metadata):
-    dest = OUT / part / config.name()
+def run(adapter, config, records, part, metadata, *, directory=None):
+    dest = (directory or OUT) / part / config.name()
     dest.mkdir(parents=True)
     trial = Trial(adapter, config)
     labels = [mapping(build_input(r),config) for r in records.values()]
@@ -129,6 +114,7 @@ def run(adapter, config, records, part, metadata):
 
 
 def main():
+    from models.gliner import GLiNERModel, MODEL_ID, REVISION
     torch.manual_seed(42)
     torch.set_num_threads(4)
     adapter = GLiNERModel()

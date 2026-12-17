@@ -3,3 +3,7 @@ transformers==4.57.1
 sentencepiece==0.2.1
 gliner==0.2.30
 protobuf==6.33.5
+gliner2[local]==2.2.0
+peft==0.17.1
+stanza==1.15.1
+langdetect==1.0.9

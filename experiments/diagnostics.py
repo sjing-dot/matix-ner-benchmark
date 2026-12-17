@@ -55,9 +55,9 @@ def assignments(r):
                         yield k,other,p
 
 
-def decoder_counts(run):
+def decoder_counts(run, role_pairs=PAIRS):
     stats = Counter()
-    pairs = {p:Counter() for p in PAIRS}
+    pairs = {p:Counter() for p in role_pairs}
     for r,n in run:
         entities = spans(n)
         stats["duplicates"] += len(n["kept"])-len(entities)

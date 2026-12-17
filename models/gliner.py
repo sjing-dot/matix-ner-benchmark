@@ -21,6 +21,8 @@ class GLiNERModel(BaseNERModel):
         label_strategy: str = "readable",
         flat_ner: bool = False,
         multi_label: bool = True,
+        precision: str = "fp32",
+        words_splitter=None,
     ):
         self.name = model_id
         self.revision = revision or (REVISION if model_id == MODEL_ID else None)
@@ -28,10 +30,26 @@ class GLiNERModel(BaseNERModel):
         self.threshold = threshold
         self.flat_ner = flat_ner
         self.multi_label = multi_label
+        dtype = {"fp32": torch.float32, "fp16": torch.float16, "bf16": torch.bfloat16}[precision]
+        options = {}
+        if words_splitter is not None:
+            # GLiNER 0.2.30 forwards a bare splitter to the encoder as well,
+            # which rejects it. Supply the complete span processor instead.
+            from gliner.model import UniEncoderSpanGLiNER
+            from huggingface_hub import hf_hub_download
+            from transformers import AutoTokenizer
+
+            cache = dict(revision=self.revision, local_files_only=True)
+            path = hf_hub_download(model_id, "gliner_config.json", **cache)
+            config = UniEncoderSpanGLiNER.config_class.from_json_file(path)
+            tokenizer = AutoTokenizer.from_pretrained(model_id, **cache)
+            options["data_processor"] = UniEncoderSpanGLiNER.data_processor_class(
+                config, tokenizer, words_splitter
+            )
         self.model = GLiNER.from_pretrained(
-            model_id, revision=self.revision, map_location=device, local_files_only=True
+            model_id, revision=self.revision, map_location=device, local_files_only=True, **options
         )
-        self.model.float().eval()
+        self.model.to(dtype=dtype).eval()
 
     @torch.inference_mode()
     def predict(self, inputs: NERInput) -> NEROutput:

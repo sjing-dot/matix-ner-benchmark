@@ -30,7 +30,7 @@ def features(key, row):
             "history" if row["previously_extracted"] else "fresh")
 
 
-def split(rows):
+def conversation_groups(rows):
     parent = {k: k for k in rows}
 
     def root(k):
@@ -54,6 +54,11 @@ def split(rows):
     groups = defaultdict(list)
     for k in sorted(rows):
         groups[root(k)].append(k)
+    return groups
+
+
+def split(rows):
+    groups = conversation_groups(rows)
     counts = {g: Counter(f for k in keys for f in features(k, rows[k]))
               for g, keys in groups.items()}
     target = Counter(f for k in rows for f in features(k, rows[k]))
@@ -82,3 +87,9 @@ if __name__ == "__main__":
         json.dump(manifest, stream, indent=2)
     for part in ("dev", "test"):
         print(part, Counter(f for k in manifest[part] for f in features(k, rows[k])))
+
+
+def partition_ids(part):
+    """Read the original frozen IDs without deriving a new split."""
+    manifest = json.loads((ROOT/"results/study/split.json").read_text())
+    return {tuple(key) for key in manifest[part]}

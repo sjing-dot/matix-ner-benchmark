@@ -167,15 +167,15 @@ def arabic(text):
 
 def phrases(x, strategy):
     if strategy == "raw":
-        return {k:(k, RAW[k]) for k in x.to_extract}
+        return {k:(k, RAW.get(k, k)) for k in x.to_extract}
     readable = build_labels(x.to_extract, x.input_types, "readable")
     result = {}
     for k, en in readable.items():
-        pair = en, READABLE.get(k, RAW[k])
+        pair = en, READABLE.get(k, RAW.get(k, k))
         if k == "query":
             pair = en, "عنوان المهمة للبحث" if x.input_types[k]=="title" else "عبارة البحث"
         if k in ("date", "time") and "event_"+k in readable:
-            pair = en, RAW[k]+" الحدث الجديد المقترح"
+            pair = en, RAW.get(k, k)+" الحدث الجديد المقترح"
         if strategy == "simple" or (strategy == "hybrid" and
                 x.input_types[k] not in {"title","text","job_action","person_role","profile_field","recurrence"}
                 and k not in {"cc","event_date","event_time","date","time"}):
@@ -183,7 +183,7 @@ def phrases(x, strategy):
         elif strategy in ("role","hybrid","descriptive"):
             pair = ROLE.get(k,pair)
             if k in ("date","time") and "event_"+k in readable:
-                pair = "proposed meeting "+k, RAW[k]+" الاجتماع المقترح"
+                pair = "proposed meeting "+k, RAW.get(k, k)+" الاجتماع المقترح"
             if k == "people":
                 pair = (("email recipient","مستلم البريد الإلكتروني")
                         if readable.keys() & {"cc","subject","thread","send_at","content"}
@@ -203,9 +203,9 @@ def translate(x, c):
             else:
                 en,ar = "new "+en,ar+" الجديد"
         variants = {"english":[en], "arabic":[ar if arabic(x.message) else en],
-                    "both":[en+" / "+ar], "separate":[en,ar]}[c.language]
+                    "ar_first":[ar+" / "+en], "arabic_only":[ar], "both":[en+" / "+ar], "separate":[en,ar]}[c.language]
         for label in variants:
-            suffix = RAW[slot] if label == ar else slot.replace("_"," ")
+            suffix = RAW.get(slot,slot) if label == ar else slot.replace("_"," ")
             while label in labels:
                 label += " ("+suffix+")"
             labels[label] = slot
