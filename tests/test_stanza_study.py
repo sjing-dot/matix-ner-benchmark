@@ -7,10 +7,58 @@ from gliner.data_processing.tokenizer import StanzaWordsSplitter, WordsSplitter
 from stanza.resources.common import DEFAULT_MODEL_DIR
 
 from experiments.runner import Trial, current, save
-from experiments.stanza_study import Observed, frozen, make_splitter, token_info, widths
+from experiments.gliner_x_profile import OUT as OLD
+from experiments.runner import Config
 from experiments.tables import read
 from models.base import NERInput
 from models.gliner import GLiNERModel
+
+
+def frozen():
+    choices = {k:Config(**v) for k,v in read(OLD/"frozen.json").items()}
+    assert list(choices.values())==[Config("simple",.5,"A"),Config("hybrid",.55,"A"),
+                                    Config("hybrid",.55,"A","ar_first")]
+    return choices
+
+
+def make_splitter(kind):
+    if kind=="builtin":
+        return WordsSplitter("whitespace")
+    if kind!="stanza":
+        raise ValueError(kind)
+    splitter=StanzaWordsSplitter(download_on_missing=False)
+    assert splitter._pipelines["en"] is not None
+    return splitter
+
+
+def widths(words,text,value):
+    if value not in text:
+        return "nonliteral"
+    candidates=[j-i+1 for i,(_,a,_) in enumerate(words) if a is not None and text.startswith(value,a)
+                for j,(_,_,b) in enumerate(words) if j>=i and b==a+len(value)]
+    return min(candidates) if candidates else "unaligned"
+
+
+def token_info(words,text,spans):
+    invalid=mismatch=0
+    for w,a,b in words:
+        if a is None or b is None or not 0<=a<b<=len(text):
+            invalid+=1
+        elif text[a:b]!=w:
+            mismatch+=1
+    return dict(words=words,invalid=invalid,mismatch=mismatch,widths=[widths(words,text,v) for v in spans])
+
+
+class Observed:
+    """Keep native splitter outputs for verification without touching the tokens."""
+    def __init__(self,splitter):
+        self.splitter=splitter
+        self.calls=[]
+
+    def __call__(self,text):
+        words=list(self.splitter(text))
+        self.calls.append((text,words))
+        return iter(words)
 
 
 class SplitterTests(unittest.TestCase):

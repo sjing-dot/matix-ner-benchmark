@@ -19,7 +19,13 @@ TEXT = {"title","subject","content","notes","query","change"}
 def replay(folder, rows):
     part = folder.parent.name
     results = {}
-    for item in load_dataset(folder/"predictions.jsonl"):
+    path = folder / "predictions.jsonl"
+    if part == "dev" and not path.exists():
+        from research_archive import read_archived
+        calls = map(json.loads, read_archived(path).splitlines())
+    else:
+        calls = load_dataset(path)
+    for item in calls:
         key = tuple(item.pop("key"))
         row = rows[key]
         call = InferenceResult(**item)

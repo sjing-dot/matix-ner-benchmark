@@ -10,6 +10,9 @@ GROUPS = ("all","personal","site","en","ar","mixed")
 
 
 def read(path):
+    if not path.exists() and path.parent.parent.name == "dev":
+        from research_archive import read_archived
+        return json.loads(read_archived(path))
     return json.loads(path.read_text())
 
 
@@ -124,7 +127,13 @@ def sweeps(configs):
 
 def exports():
     rows,types = [],[]
-    for path in sorted(OUT.glob("*/*/config.json")):
+    configs = set(OUT.glob("*/*/config.json"))
+    sweeps = OUT.parent / "development_sweeps.csv"
+    if sweeps.is_file():
+        with sweeps.open() as stream:
+            configs.update(OUT / "dev" / row["configuration"] / "config.json"
+                           for row in csv.DictReader(stream) if row["study"] == OUT.name)
+    for path in sorted(configs):
         info = read(path)
         c = Config(**{k:info[k] for k in Config.__dataclass_fields__})
         part = info["partition"]
