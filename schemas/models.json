@@ -1,0 +1,67 @@
+{
+  "Saudi": {
+    "checkpoint": "Elafnawaf/gliner2-arabic-saudi",
+    "revision": "2e655296c38a12e7bc7c26d4762d273c4a043ede",
+    "settings": {
+      "extraction_mode": "structured",
+      "labels": "readable",
+      "threshold": 0.65,
+      "overlap_policy": "flat",
+      "context": "off",
+      "language": "english",
+      "preprocessing": "digits"
+    },
+    "threshold": 0.65
+  },
+  "Multi": {
+    "checkpoint": "fastino/gliner2.5-multi-v1",
+    "revision": "7b005274e82da37dcf1f5fd9d6a2ef413c6a004c",
+    "settings": {
+      "extraction_mode": "structured",
+      "labels": "descriptive",
+      "threshold": 0.6,
+      "overlap_policy": "flat",
+      "context": "aware",
+      "language": "english"
+    },
+    "threshold": 0.6
+  },
+  "v2.1": {
+    "checkpoint": "urchade/gliner_multi-v2.1",
+    "revision": "443d26d654e0324125a96bebd8e796c14ff2efe6",
+    "settings": {
+      "labels": "simple",
+      "threshold": 0.25,
+      "decoder": "A",
+      "language": "english",
+      "context": "off"
+    },
+    "threshold": 0.25
+  },
+  "X": {
+    "checkpoint": "knowledgator/gliner-x-large",
+    "revision": "4a4437f439a78d67c87781b42e8c45373d2adcb0",
+    "settings": {
+      "labels": "hybrid",
+      "threshold": 0.55,
+      "decoder": "A",
+      "language": "english",
+      "context": "off"
+    },
+    "threshold": 0.55
+  },
+  "mDeBERTa": {
+    "checkpoint": "timpal0l/mdeberta-v3-base-squad2",
+    "revision": "08d6e89c7a6557f967db2e1021f7f640483400ed",
+    "threshold": 0
+  },
+  "XLM-R": {
+    "checkpoint": "deepset/xlm-roberta-base-squad2-distilled",
+    "revision": "c1bbfe57bc3335c37960a48c5628ba26d7e9e3b7",
+    "threshold": 0
+  },
+  "UIEM": {
+    "checkpoint": "PaddleNLP uie-m-base v1.1",
+    "threshold": 0.1
+  }
+}

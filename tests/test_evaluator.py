@@ -13,7 +13,7 @@ from evaluation.evaluator import (
 from models.base import BaseNERModel, NERInput, PreviousValue
 
 
-ROOT = Path(__file__).resolve().parents[1] / "data" / "slot_eval"
+from evaluation.development import development
 
 
 class Dummy(BaseNERModel):
@@ -130,19 +130,19 @@ class EvaluatorTests(unittest.TestCase):
         self.assertEqual(len(model.calls), 2)
 
 
-class FullDatasetTests(unittest.TestCase):
+class DevelopmentTests(unittest.TestCase):
     def run_baseline(self, model):
         results = []
         for dataset in ("personal", "site"):
-            rows = load_dataset(ROOT / dataset / "all.jsonl")
+            rows = [r for r in development() if r["dataset"]==dataset]
             before = deepcopy(rows)
             results.extend(evaluate(model, rows, dataset=dataset))
             self.assertEqual(rows, before)
         report = build_report(results)
         json.dumps(report, allow_nan=False)
-        self.assertEqual(len(model.calls), 390)
-        self.assertEqual(len(results), 390)
-        self.assertEqual(len({r.sample_id for r in results}), 390)
+        self.assertEqual(len(model.calls), 273)
+        self.assertEqual(len(results), 273)
+        self.assertEqual(len({r.sample_id for r in results}), 273)
         for inputs, result in zip(model.calls, results):
             self.assertEqual(asdict(inputs), {key: result.record[key] for key in (
                 "message", "to_extract", "input_types", "previously_extracted"
@@ -152,21 +152,21 @@ class FullDatasetTests(unittest.TestCase):
                                       "conversation", "task", "input_type", "slot_name"})
         for mode in ("strict", "normalised"):
             overall = report["overall"][mode]
-            self.assertEqual(overall["sample_count"], 390)
-            self.assertEqual(overall["expected_slot_count"], 708)
-            self.assertEqual(overall["tp"] + overall["fn"], 749)
+            self.assertEqual(overall["sample_count"], 273)
+            self.assertEqual(overall["expected_slot_count"], 493)
+            self.assertEqual(overall["tp"] + overall["fn"], 516)
             for dimension, buckets in groups.items():
                 slot_level = dimension in {"input_type", "slot_name"}
                 if slot_level:
                     self.assertEqual(sum(b["slot_count"] for b in buckets.values()),
-                                     1814 + overall["unrequested_slot_count"])
+                                     1262 + overall["unrequested_slot_count"])
                 else:
                     self.assertEqual(sum(b["failure_count"] for b in buckets.values()),
                                      report["overall"]["failure_count"])
                 for key in overall:
                     if not (key.endswith("_count") or key in {"tp", "fp", "fn"}):
                         continue
-                    if slot_level and ("sample" in key or key == "inference_failure_count"):
+                    if slot_level and ("sample" in key or key in {"inference_failure_count","nonempty_request_count","correct_nonempty_request_count"}):
                         continue
                     self.assertEqual(sum(b[mode][key] for b in buckets.values()), overall[key],
                                      (mode, dimension, key))
@@ -176,10 +176,10 @@ class FullDatasetTests(unittest.TestCase):
         overall = self.run_baseline(Dummy({}))
         for mode in ("strict", "normalised"):
             m = overall[mode]
-            self.assertEqual((m["tp"], m["fp"], m["fn"]), (0, 0, 749))
-            self.assertEqual(m["sample_exact_match_accuracy"], 28 / 390)
-            self.assertEqual(m["false_empty_sample_count"], 362)
-            self.assertEqual(m["observed_absent_slot_count"], 1106)
+            self.assertEqual((m["tp"], m["fp"], m["fn"]), (0, 0, 516))
+            self.assertEqual(m["sample_exact_match_accuracy"], 19 / 273)
+            self.assertEqual(m["false_empty_sample_count"], 254)
+            self.assertEqual(m["observed_absent_slot_count"], 769)
             for key in ("micro_precision", "micro_recall", "micro_f1", "exact_slot_accuracy",
                         "absent_slot_fpr", "incorrect_value_rate", "inference_failure_rate"):
                 self.assertEqual(m[key], 0)
@@ -188,19 +188,19 @@ class FullDatasetTests(unittest.TestCase):
 
     def test_always_failing(self):
         overall = self.run_baseline(Dummy(RuntimeError("offline")))
-        self.assertEqual(overall["failure_types"], {"RuntimeError": 390})
+        self.assertEqual(overall["failure_types"], {"RuntimeError": 273})
         self.assertTrue(all(v is None for v in overall["latency"].values()))
         for mode in ("strict", "normalised"):
             m = overall[mode]
             self.assertEqual(m["inference_failure_rate"], 1)
             self.assertEqual(m["sample_exact_match_accuracy"], 0)
-            self.assertEqual(m["failed_populated_slot_count"], 708)
-            self.assertEqual(m["failed_absent_slot_count"], 1106)
+            self.assertEqual(m["failed_populated_slot_count"], 493)
+            self.assertEqual(m["failed_absent_slot_count"], 769)
             self.assertIsNone(m["absent_slot_fpr"])
 
     def test_mixed(self):
         overall = self.run_baseline(Dummy({"date": " Tomorrow "}, {"date": []}, {}))
-        self.assertEqual(overall["failure_types"], {"InvalidPrediction": 130})
+        self.assertEqual(overall["failure_types"], {"InvalidPrediction": 91})
         for mode in ("strict", "normalised"):
-            self.assertEqual(overall[mode]["inference_failure_count"], 130)
-            self.assertEqual(overall[mode]["tp"] + overall[mode]["fp"], 130)
+            self.assertEqual(overall[mode]["inference_failure_count"], 91)
+            self.assertEqual(overall[mode]["tp"] + overall[mode]["fp"], 91)

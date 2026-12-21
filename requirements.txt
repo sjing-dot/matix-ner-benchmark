@@ -5,5 +5,7 @@ gliner==0.2.30
 protobuf==6.33.5
 gliner2[local]==2.2.0
 peft==0.17.1
-stanza==1.15.1
-langdetect==1.0.9
+numpy==2.4.6
+psutil==7.2.2
+tqdm==4.70.2
+huggingface-hub==0.36.2

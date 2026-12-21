@@ -1,14 +1,13 @@
 """Synthetic pilot invariants only. Never open raw evaluation rows."""
 from collections import Counter
 import copy
-import csv
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from experiments import synthetic as gen
-from experiments import synthetic_validate as val
-from experiments.synthetic_convert import arabic_edges
+from training import synthetic as gen
+from training import synthetic_validate as val
+from training.synthetic_splitter import arabic_v2
 
 
 class SyntheticContracts(unittest.TestCase):
@@ -26,7 +25,7 @@ class SyntheticContracts(unittest.TestCase):
 
     def test_edge_split(self):
         for text in ("وعبير","ب20","و٢٠"):
-            self.assertEqual([a for _,a,_ in arabic_edges(text)],[0,1])
+            self.assertEqual([a for _,a,_ in arabic_v2(text)],[0,1])
 
     def test_detect_similarities(self):
         from unittest.mock import patch
@@ -121,31 +120,3 @@ class SyntheticPilot(unittest.TestCase):
         packet=gen.rows(gen.DATA/"human_review.jsonl")
         self.assertEqual(packet,[x for x in review if x["human_review"]])
         self.assertEqual(Counter(x["record"]["language"] for x in packet),dict(en=30,ar=30,mixed=30))
-
-    def test_native_payloads(self):
-        folder=gen.REPORT/"native"
-        with (folder/"compatibility.csv").open() as f:
-            audit=list(csv.DictReader(f))
-        for model in ("Saudi","Multi"):
-            entries={x["id"]:x for x in audit if x["model"]==model}
-            self.assertEqual(len(entries),1800)
-            records={part:gen.rows(folder/f"{model}_{part}.jsonl") for part in gen.SPLITS}
-            for r,m,a in self.samples:
-                row=entries[r["id"]]
-                if not r["to_extract"]:
-                    self.assertEqual(row["arabic_edges"],"no_requested_fields")
-                    self.assertFalse(row["line"])
-                    continue
-                self.assertEqual(row["arabic_edges"],"ok")
-                native=records[m["partition"]][int(row["line"])-1]
-                fields=native["output"]["json_structures"][0]["request"]
-                self.assertEqual(len(fields),len(r["to_extract"]))
-                self.assertEqual(sum(map(len,fields.values())),len(a["spans"]))
-                for values in fields.values():
-                    for v in values:
-                        self.assertEqual(native["input"][v["start"]:v["end"]],v["text"])
-
-
-if __name__=="__main__":
-    unittest.main()
-

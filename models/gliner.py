@@ -55,8 +55,13 @@ class GLiNERModel(BaseNERModel):
     def predict(self, inputs: NERInput) -> NEROutput:
         if not inputs.to_extract:
             return {}
-        labels = build_labels(inputs.to_extract, inputs.input_types, self.label_strategy)
-        slots = {label: slot for slot, label in labels.items()}
+        if self.label_strategy in ("simple", "hybrid"):
+            from types import SimpleNamespace
+            from schemas.labels import translate
+            slots = translate(inputs, SimpleNamespace(labels=self.label_strategy, language="english", context="off"))
+        else:
+            labels = build_labels(inputs.to_extract, inputs.input_types, self.label_strategy)
+            slots = {label: slot for slot, label in labels.items()}
         message = inputs.message
         entities = self.model.predict_entities(
             message, list(slots), threshold=self.threshold,

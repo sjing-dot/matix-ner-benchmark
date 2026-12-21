@@ -57,3 +57,7 @@ huggingface/
 models/cache/
 models/weights/
 models/checkpoints/
+
+# Private business inputs and frozen fine-tuning bundles
+/Fake_Questions.html
+/checkpoints/

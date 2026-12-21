@@ -1,58 +1,106 @@
-# Standalone data extraction benchmark
+# Multilingual data extraction
 
-This repository compares multilingual models that extract raw values from the current user message. Every model receives the complete list of requested fields. We evaluate English, Arabic and mixed-language requests. Intent recognition, routing, parsing, fallback, workflow execution and deployment are outside this benchmark.
+Extract raw text spans for requested fields in English, Arabic and mixed-language messages. This repository supports local CPU benchmarking, synthetic data generation, supervised fine-tuning and error analysis. The caller supplies the full list of slots. Intent recognition, routing, deterministic parsers, LLM fallback, workflows and downstream actions are outside scope.
 
-## Contract
+## Input and output
 
-[NERInput](models/base.py) requires all four fields. An empty history is valid. Each history entry is a `PreviousValue(value, source)`. The example shows the serialized representation.
+[NERInput and NEROutput](models/base.py) define the Python interface. This illustrative request asks for three fields.
 
-```json
-{
-  "message": "Meet Alex on Monday at noon",
-  "to_extract": ["person", "date", "time", "location"],
-  "input_types": {"person": "person", "date": "date", "time": "time", "location": "text"},
-  "previously_extracted": {}
-}
+```python
+from models.base import NERInput
+
+request = NERInput(
+    message="Meet Alex on Monday",
+    to_extract=["people", "date", "location"],
+    input_types={"people": "list<person>", "date": "date", "location": "location"},
+    previously_extracted={},
+)
+expected = {"people": ["Alex"], "date": "Monday"}
 ```
 
-A valid result is `{"person":"Alex","date":"Monday","time":"noon"}`. Return raw strings or ordered lists under requested keys. Omit absent values, preserve overlapping spans and use prior values only as context. Return `{}` for successful empty extraction. A failed call raises an exception. Resolution, normalization and accumulated conversation state do not belong in model output.
+`model.predict(request)` returns spans from the current message, preserving list order and allowing overlap. Prior values provide context only. Omit missing fields such as `location`. An empty dictionary means successful extraction with no relevant spans. An exception indicates inference failure.
 
-## Local setup and execution
+## Repository and data
 
-Use the existing `matix-ner-benchmark` Conda environment (Python 3.11.18) and [pinned dependencies](requirements.txt). UIE-M uses its separate local Paddle 2.6.2 / PaddleNLP 2.8.1 worker under `models/cache/uie-runtime`. Use the existing local weights. The private development bundle, source specifications and archives under `results/` are required even for replay. Git alone does not contain them. The [reproduction guide](docs/research.md#reproduction) lists required inputs.
+| Path | Purpose |
+|---|---|
+| `data/slot_eval/` | Original private Personal and Sites datasets, schema headers, validators and READMEs |
+| `data/development/` | Frozen development export, split membership, groups, prompts and checksums |
+| `data/synthetic/` | V1 inputs required for regeneration, V2 sources, final data and native training records |
+| `models/` and `schemas/` | Adapters, span projection, field labels and [pinned models](schemas/models.json) |
+| `training/` | Generation, validation, Arabic V2 tokenisation and fine-tuning utilities |
+| `evaluation/` | Scoring, grouped metrics, reports and [error analysis](evaluation/error_analysis.py) |
+| `tests/` | Unit and local asset regression tests |
+| `checkpoints/` | Private frozen model bundles A–D |
+| `results/` | Private outputs created by the root commands |
 
-From the repository root, use `--replay` to score stored predictions without loading weights. Omit it to run the frozen adapters on CPU. The new entry point is development-only and writes each invocation under a fresh `results/benchmark/dev-*` directory.
+The benchmark has 390 requests across 33 tasks. Evaluation loads only the 273 development requests. The remaining 117 are reserved. Synthetic V2 contains 1,500 training and 300 validation requests. Native training excludes controls with no requested slots, leaving 1,475 and 295 examples.
+
+## Setup
+
+Run from the repository root in a Python 3.11 environment. For a new environment, install the main dependencies with `python -m pip install -r requirements.txt`. The verified setup uses a Unix-like environment and CPU inference.
+
+A Git checkout alone lacks the private inputs. Obtain authorised copies of the data directories and the entire `checkpoints/` directory, including `checksums.json`. Keep generated predictions and logs private. Provision these local assets before running the corresponding models.
+
+- Cache the pinned GLiNER and GLiNER2 revisions in the default Hugging Face Hub cache. Generation and controlled training use both GLiNER2 snapshots.
+- Place the two extractive QA snapshots in `models/cache/<checkpoint>/<revision>/` using the owner and model name in the checkpoint ID.
+- Paddle UIE-M runs in a separate Python 3.11 environment at `models/cache/uie-runtime/bin/python` with PaddlePaddle 2.6.2 and PaddleNLP 2.8.1. It requires the `uie-m-base` v1.1 files in `models/cache/uie-m-base/`. Provision this worker separately from the main environment.
+
+## Validate and regenerate
 
 ```sh
-python -B benchmark.py --model all --replay
-python -B benchmark.py --model saudi
-python -B benchmark.py --model gliner2 --interface original
-python -B benchmark.py --model gliner_x --interface readme
-python -B benchmark.py --model saudi --interface hybrid
-python -B benchmark.py --model saudi --config conservative --replay
-python -B verify_dev.py
+python -B validate_dataset.py
+python -B -m unittest discover -s tests -v
+python -B generate_dataset.py --output results/generated
 ```
 
-The original interface is the default. `readme` uses reconstructed label, question and shape metadata. `hybrid` also exposes semantic type. The conservative option reuses the five recorded training-fold choices for the specified model and interface. It is an out-of-fold evaluation procedure. It supplies no single deployment threshold. The historical `run.py` and study scripts have other partition defaults. Use `benchmark.py` for development work.
+Validation checks split membership, schemas, conversation chains, alignments, coverage, checksums and potential leakage against development. Generation reads the original task headers and frozen synthetic sources. It writes a fresh `v2/` and `checks/native/` under the chosen output directory. Use a new directory for each run. The frozen inputs stay in place.
 
-## Data and scoring
+## Benchmark pretrained models
 
-Private specifications and annotations live in `data/slot_eval/{personal,site}`. Preserve the source READMEs, task definitions, validators and split manifests. Identify requests by dataset and ID. The development subset has 273 requests in 202 corrected groups, 1,262 requested fields, 493 populated fields and 516 target values. The remaining 769 fields must stay empty. The 117 held-out requests are reserved.
+```sh
+python -B benchmark.py --model saudi
+python -B benchmark.py --model all
+```
 
-[Scoring](evaluation/metrics.py) uses maximum one-to-one matching for values, with strict and dataset-aware normalized comparisons. Exact list assessment respects ordering. Report precision, recall, micro F1, slot and request exactness, absent-field false-positive rate, false-empty rate and failures. Compare timing within the same CPU protocol. Each run contains predictions, an error ledger and pooled metrics.
+Single-model choices are `saudi` (Saudi Arabic), `gliner2` (GLiNER2.5 Multi), `gliner` (GLiNER v2.1), `gliner_x` (GLiNER-X Large), `mdeberta`, `xlm_r` and `uie_m` (Paddle UIE-M).
 
-## Selected development baselines
+## Fine-tune and evaluate
 
-| CLI model | Checkpoint | Normalized micro F1 | Exact requests |
-|---|---|---:|---:|
-| `gliner` | urchade/gliner_multi-v2.1 | 52.21% | 73/273 |
-| `gliner2` | fastino/gliner2.5-multi-v1 | 55.29% | 77/273 |
-| `saudi` | Elafnawaf/gliner2-arabic-saudi | 60.75% | 91/273 |
-| `gliner_x` | knowledgator/gliner-x-large, built-in whitespace splitter | 57.24% | 88/273 |
-| `mdeberta` | timpal0l/mdeberta-v3-base-squad2 | 36.13% | 35/273 |
-| `xlm_r` | deepset/xlm-roberta-base-squad2-distilled | 23.48% | 27/273 |
-| `uie_m` | PaddleNLP uie-m-base v1.1 | 43.91% | 58/273 |
+The first command checks the data, weights, tokenisation and batching without training. The second starts a full five-epoch run and evaluates it after calibration.
 
-These are previously selected configurations rescored on development data. The [research report](docs/research.md) separates fixed controls, grouped out-of-fold estimates, exploratory reranking maxima and theoretical oracles. No held-out results enter this table. Request exactness does not measure operational bypass. The [source and interface review](docs/interface.md) explains why the reconstructed payload cannot establish production performance.
+```sh
+python -B train.py --model saudi --schema descriptive --device cpu --dry-run
+python -B train.py --model saudi --schema descriptive --device cpu --evaluate-after-training
+```
 
-Future studies should prioritize independent annotations for long spans, confusing field roles, list completeness and abstention. Verify the actual serving metadata before selecting a training input. Keep related examples together across partitions.
+Choose `saudi` or `multi` and explicitly pass `--schema readable` or `--schema descriptive` for the controlled runs. The default training recipe uses full parameters, Arabic V2 tokenisation and seed 42. Allow at least 8.5 GiB of free disk space per active run for checkpoint replacement. Monitor the terminal and `status.json` under `results/finetuning/<model>/run_NNN/`. To resume an interrupted run with a saved checkpoint, repeat the same training command with `--resume latest`.
+
+Evaluate the frozen groups directly, or use `--run-dir` with a completed training directory containing `selection.json`.
+
+```sh
+python -B compare_models.py --group all --policy both
+python -B compare_models.py --group C --policy calibrated
+```
+
+`fixed` uses 0.60. `calibrated` uses the threshold chosen on synthetic validation. Each bundle contains `config.json`, `selection.json` and epoch-five weights. C uses `state.pt` because its best validation checkpoint was epoch four. A, B and D use `weights.pt`. The original configs retain historical path names in their checksum records. Training reads `data/synthetic/native/` and generation reproduces the optional `compatibility.csv` diagnostic.
+
+Evaluation creates a new directory under `results/` with comparison CSV, per-model reports, predictions and slot errors. Multi-group comparisons also include paired differences and bootstrap intervals.
+
+## Metrics
+
+- **Precision, recall and micro F1** pool matched values, false positives and misses. Strict matching requires exact strings. Normalised matching applies [dataset and slot rules](evaluation/metrics.py). Lists use maximum one-to-one matching so duplicates count separately.
+- **Slot accuracy** requires a complete field match. Reports cover all requested slots, populated slots and absent slots separately. Failed calls get no correct fields. **Absent-slot FPR** divides unwanted fills by observed absent fields on successful calls.
+- **Request exact match** requires every field to be correct with no extras. **Non-empty exact match** restricts the denominator to requests with target values.
+- **Latency** reports mean, median and p95 for successful predictions after warmup. Failures are counted separately. The table below uses normalised scoring.
+
+## Calibrated development results
+
+| Group | Model | Schema | Threshold | Micro F1 | All slots | Populated | Exact | FPR |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| A | Saudi Arabic | Readable | 0.60 | 80.24% | 87.64% | 77.28% | 61.54% | 5.72% |
+| B | GLiNER2.5 Multi | Readable | 0.70 | 76.17% | 85.90% | 72.41% | 58.24% | 5.46% |
+| C | Saudi Arabic | Descriptive | 0.80 | 81.26% | 88.35% | 76.27% | 60.81% | 3.90% |
+| D | GLiNER2.5 Multi | Descriptive | 0.80 | 80.00% | 87.80% | 74.44% | 60.44% | 3.64% |
+
+Synthetic data may bias these estimates. Long spans and similar field roles remain difficult. Held-out and production performance are unknown. Exact match does not establish safe LLM replacement rates. See [Experiments](EXPERIMENTS.md) for baseline comparisons, methodology and trade-offs.

@@ -1,7 +1,6 @@
 import unittest
-from pathlib import Path
+from evaluation.development import development
 
-from evaluation.evaluator import load_dataset
 from models.label_mapping import build_labels
 
 
@@ -35,8 +34,7 @@ class LabelTests(unittest.TestCase):
     def test_all_schemas(self):
         pairs = set()
         for dataset in ("personal", "site"):
-            path = Path(__file__).resolve().parents[1] / "data" / "slot_eval" / dataset / "all.jsonl"
-            for record in load_dataset(path):
+            for record in (r for r in development() if r["dataset"]==dataset):
                 pairs.update(record["input_types"].items())
                 for strategy in ("raw", "readable"):
                     names = record["to_extract"]

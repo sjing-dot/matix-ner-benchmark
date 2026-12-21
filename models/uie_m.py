@@ -1,16 +1,33 @@
 """PaddleNLP UIEM. Parent runs in benchmark Python, worker in a local venv."""
+
 import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import resource
+import socket
 import subprocess
 import sys
+from pathlib import Path
 from time import perf_counter
 
 from models.base import BaseNERModel, NERInput, NEROutput
 from models.label_mapping import build_labels
+
+if __name__ == "__main__":
+    # Only the worker has Paddle installed. Isolate its imports from the JSON stream
+    # and block network access before PaddleNLP initialises.
+    def offline(*args, **kwargs):
+        raise OSError("Offline inference")
+
+    socket.socket.connect = socket.getaddrinfo = offline
+    stream, sys.stdout = sys.stdout, sys.stderr
+
+    import paddle
+    from paddlenlp.taskflow.information_extraction import UIETask
+    from paddlenlp.taskflow.utils import get_id_and_prob
+    from paddlenlp.transformers import UIEM, ErnieMTokenizer
+    from paddlenlp.utils.tools import get_bool_ids_greater_than, get_span
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "models/cache"
@@ -54,7 +71,9 @@ def convert(inputs, labels, hits, policy="native"):
 class UIEMModel(BaseNERModel):
     name = "uie-m-base"
 
-    def __init__(self, schema=None, fold_padding=False):
+    def __init__(self, schema=None, fold_padding=False, threshold=.5, policy="native"):
+        self.threshold = threshold
+        self.policy = policy
         self.fold_padding = fold_padding
         self.schema = schema
         self.verify = False
@@ -76,15 +95,17 @@ class UIEMModel(BaseNERModel):
         return data
 
     def predict(self, inputs: NERInput) -> NEROutput:
-        self.labels = (self.schema(inputs) if self.schema else
+        if not inputs.to_extract:
+            return {}
+        self.labels = getattr(self,"prompt_labels",None) or (self.schema(inputs) if self.schema else
                        build_labels(inputs.to_extract, inputs.input_types, "readable"))
         prompts = list(dict.fromkeys(self.labels.values()))
         start = perf_counter()
         print(json.dumps([inputs.message, prompts, self.verify, self.fold_padding]), file=self.proc.stdin, flush=True)
         self.last = self.read()
         self.last["bridge_ms"] = (perf_counter() - start)*1000 - self.last["worker_ms"]
-        self.hits = {p: decode(r, inputs.message) for p, r in self.last["rows"].items()}
-        return convert(inputs, self.labels, self.hits)
+        self.hits = {p: decode(r, inputs.message, self.threshold) for p, r in self.last["rows"].items()}
+        return convert(inputs, self.labels, self.hits, self.policy)
 
     def close(self):
         self.proc.stdin.close()
@@ -92,20 +113,9 @@ class UIEMModel(BaseNERModel):
         self.proc.stdout.close()
 
 
-def worker():
-    # Keep protocol stdout clean and forbid network access from Python libraries.
-    import socket
-    def offline(*args, **kwargs):
-        raise OSError("Offline inference")
-    socket.socket.connect = socket.getaddrinfo = offline
-    stream, sys.stdout = sys.stdout, sys.stderr
+def worker(stream):
     def send(data):
         print(json.dumps(data, allow_nan=False), file=stream, flush=True)
-
-    import paddle
-    from paddlenlp.transformers import UIEM, ErnieMTokenizer
-    from paddlenlp.utils.tools import get_span, get_bool_ids_greater_than
-    from paddlenlp.taskflow.utils import get_id_and_prob
 
     paddle.set_device("cpu")
     paddle.set_flags({"FLAGS_paddle_num_threads": 4})
@@ -172,7 +182,6 @@ def worker():
         if verify:
             # Run the official single-stage reader, pairing, slicing and joiner
             # independently, injecting the same dynamic model as predictor.
-            from paddlenlp.taskflow.information_extraction import UIETask
             class Predictor:
                 def run(self, _, inputs):
                     return [v.numpy() for v in model(**{k:paddle.to_tensor(a) for k,a in inputs.items()})]
@@ -202,4 +211,4 @@ def worker():
 
 
 if __name__ == "__main__":
-    worker()
+    worker(stream)

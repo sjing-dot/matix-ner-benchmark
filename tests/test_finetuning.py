@@ -11,10 +11,11 @@ import numpy as np
 import torch
 
 import train
-import evaluate_finetuned as report
+import compare_models as report
+from evaluation import runner
 from evaluation.evaluator import EvaluationResult, InferenceResult
 from evaluation.metrics import score_sample
-from experiments import finetuning as ft
+from training import finetuning as ft
 
 
 def sample(i, prediction):
@@ -27,6 +28,24 @@ def sample(i, prediction):
 
 
 class LocalPipeline(unittest.TestCase):
+    def test_result_directories_are_fresh_and_private(self):
+        with TemporaryDirectory() as tmp, patch.object(runner, "ROOT", Path(tmp)):
+            a = runner.output_folder("comparison")
+            b = runner.output_folder("comparison")
+            self.assertNotEqual(a, b)
+            self.assertEqual(a.parent, Path(tmp) / "results")
+            self.assertEqual(a.stat().st_mode & 0o077, 0)
+
+    def test_resume_cannot_switch_schema(self):
+        with TemporaryDirectory() as tmp, patch.object(train, "training_inputs") as inputs:
+            run = Path(tmp)
+            ft.save(run / "config.json", dict(options=train.DEFAULTS, device="cpu",
+                    assets={"model": "saudi"}, schema="descriptive"))
+            args = train.arguments(["--resume", tmp, "--device", "cpu", "--schema", "readable"])
+            with self.assertRaisesRegex(ValueError, "original schema"), redirect_stdout(StringIO()):
+                train.run_training(args, run.parent, run)
+            inputs.assert_not_called()
+
     def test_expanded_record_projection(self):
         layer = torch.nn.Linear(16, 8)
         query = torch.randn(1, 1, 192, 16, requires_grad=True)
@@ -66,8 +85,7 @@ class LocalPipeline(unittest.TestCase):
         mock_model = Mock()
         mock_model.parameters.return_value = []
         with patch.object(train,"initialise",return_value=(mock_model,Mock())), \
-                patch.object(train,"dataset",return_value=({},{"counts":{}})), \
-                patch.object(train,"assets",return_value=(Path("."),{"settings":{"threshold":.65}})), \
+                patch.object(train,"training_inputs",return_value=(Path("."),{"settings":{"threshold":.65}},({},{"counts":{}}))), \
                 patch.object(train,"preflight") as check, patch.object(train,"fit") as fit, \
                 patch.object(train,"calibrate") as calibrate, redirect_stdout(StringIO()):
             train.run_training(args,Path.cwd(),None)
@@ -137,12 +155,35 @@ class LocalPipeline(unittest.TestCase):
         self.assertTrue(0<train.schedule(0,100,10)<train.schedule(10,100,10))
         self.assertEqual(train.schedule(100,100,10),0)
 
-    def test_historical_labels(self):
-        adapter=report.HistoricalAdapter(Mock(),{},.6)
-        adapter.native={"updated person":["person",None]}
-        with patch.object(ft.Adapter,"extract",return_value={"request":[{"updated person":[]}]}) as call:
-            self.assertEqual(adapter.extract("text",{"person":("person",None)}),{"request":[{"person":[]}]})
-            call.assert_called_once_with("text",adapter.native)
+    def test_controlled_calibration_uses_final_epoch_and_validation_only(self):
+        with TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            config = dict(schema="descriptive", options=train.DEFAULTS,
+                          assets={"settings": {"labels": "descriptive", "threshold": .6}})
+            ft.save(run / "config.json", config)
+            latest = run / "latest_checkpoint" / "state.pt"
+            model = torch.nn.Linear(1, 1)
+            train.save_state(latest, dict(config_hash=ft.digest(run / "config.json"),
+                                          progress={"epoch": 6, "best_epoch": 4},
+                                          model=model.state_dict()))
+            validation = [object()]
+
+            def predict(base, settings, threshold, records):
+                self.assertIs(records, validation)
+                prediction = {"people": ["A", "B"]} if threshold <= .8 else {}
+                if threshold < .8:
+                    prediction["cc"] = ["X"]
+                return [sample(0, prediction)]
+
+            with patch.object(train, "initialise", return_value=(model, Mock())), \
+                    patch.object(train, "predict", side_effect=predict), \
+                    patch.object(train, "tqdm", side_effect=lambda items, **kw: items), \
+                    redirect_stdout(StringIO()):
+                selected = train.calibrate(run, config, run, validation)
+            self.assertEqual(selected["epoch"], 5)
+            self.assertEqual((selected["fixed"], selected["calibrated"]), (.6, .8))
+            self.assertEqual(report.frozen(run)[2], latest)
+            self.assertEqual(len(ft.read(run / "calibration.json")), 8)
 
     def test_report_and_matching(self):
         before=[sample(i,{"people":["A","A"],"cc":["X"]}) for i in range(4)]
@@ -150,7 +191,7 @@ class LocalPipeline(unittest.TestCase):
         diff = report.transitions(before,after)
         self.assertEqual(diff,dict(recovered=8,lost=0,new_fp=0,removed_fp=8,new_complete=4,broken=0))
         self.assertEqual(report.transitions(after,before)["broken"],4)
-        stats = ft.metrics(before)
+        stats = runner.metrics(before)
         self.assertEqual((stats["tp"],stats["fp"],stats["fn"]),(4,8,8))
         self.assertEqual(stats["all_slot_accuracy"],0.)
         ci = list(report.bootstrap(before,after))
@@ -158,14 +199,12 @@ class LocalPipeline(unittest.TestCase):
         self.assertAlmostEqual(ci[0]["delta"],1-stats["f1"])
         self.assertEqual(ci[3]["high"],-1.)
         with TemporaryDirectory() as d:
-            folder=Path(d)
-            summary=report.export(folder,dict(A=before,B=before,C=after,D=after,E=after),
-                                  {x.sample_id:x.inference.prediction for x in before},
-                                  {"assets":{"checkpoint":"mock"}},
-                                  dict(original=.65,calibrated=.5,conservative=.9))
-            self.assertEqual(summary["historical_mismatches"],0)
-            self.assertEqual(summary["recovery"]["D"]["long"],[4,4])
-            self.assertEqual(len(ft.rows(folder/"predictions.jsonl")),20)
-            for name in ("summary.json","comparison.csv","capability_metrics.csv","language_metrics.csv",
-                         "slot_metrics.csv","statistical_comparison.csv","report.md","error_transitions.csv"):
+            folder=Path(d)/"run"
+            summary=runner.export(folder,"A",before,{})
+            self.assertEqual(summary["all_slot_accuracy"],0)
+            self.assertEqual(len(ft.rows(folder/"predictions.jsonl")),4)
+            self.assertEqual(ft.read(folder/"report.json")["summary"],summary)
+            for name in ("metrics.csv","report.md","errors.jsonl"):
                 self.assertTrue((folder/name).is_file())
+            with self.assertRaises(FileExistsError):
+                runner.export(folder,"A",before,{})

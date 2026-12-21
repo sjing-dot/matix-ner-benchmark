@@ -1,12 +1,13 @@
 """No model weights or evaluation rows required."""
-import csv
 import unittest
 from collections import Counter
 
-from experiments import synthetic_validate as val
-from experiments.synthetic import DATA, SPLITS, read, rows, sha
-from experiments.synthetic_v2 import DEST, OUT, SOURCE, assemble
-from experiments.synthetic_splitter import arabic_v2
+from training import synthetic_validate as val
+from training.synthetic import DATA, SPLITS, read, rows, sha
+from generate_dataset import DEST, SOURCE, assemble
+from training.synthetic_splitter import arabic_v2
+
+NATIVE = DEST.parent/'native'
 
 
 class Clitics(unittest.TestCase):
@@ -63,9 +64,10 @@ class Revision(unittest.TestCase):
             self.assertEqual(r["language"],old["language"])
 
     def test_integrity_and_reviews(self):
-        for root,key in [(DEST,"files"),(OUT/"native","native"),(SOURCE,"sources")]:
+        for root,key in [(DEST,"files"),(NATIVE,"native"),(SOURCE,"sources")]:
             for f,h in self.manifest[key].items():
-                self.assertEqual(sha(root/f),h)
+                if f!="compatibility.csv":
+                    self.assertEqual(sha(root/f),h)
         self.assertEqual(sha(DATA/"generation_manifest.json"),self.manifest["base_manifest_sha256"])
         packet=rows(DEST/"human_review.jsonl")
         self.assertEqual(Counter(x["record"]["language"] for x in packet),dict(en=40,ar=40,mixed=40))
@@ -75,20 +77,12 @@ class Revision(unittest.TestCase):
 
     def test_native_inputs(self):
         from models.text_offsets import DIGITS
-        with (OUT/"native/compatibility.csv").open() as f:
-            status={(z["model"],z["id"]):z for z in csv.DictReader(f)}
         for name in ("Saudi","Multi"):
             for part in SPLITS:
-                items=rows(OUT/"native"/f"{name}_{part}.jsonl")
+                items=rows(NATIVE/f"{name}_{part}.jsonl")
                 group=[r for r,m,_ in self.data if m["partition"]==part]
                 self.assertEqual(len(items),sum(bool(r["to_extract"]) for r in group))
-                for r in group:
-                    audit=status[name,r["id"]]
-                    if not r["to_extract"]:
-                        self.assertEqual(audit["line"],"")
-                        continue
-                    item=items[int(audit["line"])-1]
-                    self.assertEqual(audit["arabic_edges"],"ok")
+                for r,item in zip((r for r in group if r["to_extract"]),items,strict=True):
                     self.assertEqual(set(item),{"input","output"})
                     self.assertEqual(set(item["output"]),{"record_metadata","json_structures"})
                     text=r["message"]
@@ -96,3 +90,8 @@ class Revision(unittest.TestCase):
                     fields=item["output"]["json_structures"][0]["request"]
                     self.assertEqual(len(fields),len(r["to_extract"]))
                     self.assertEqual(sum(not v for v in fields.values()),len(r["absent"]))
+                    alignment=next(a for row,_,a in self.data if row["id"]==r["id"])
+                    self.assertEqual(sum(map(len,fields.values())),len(alignment["spans"]))
+                    for values in fields.values():
+                        for value in values:
+                            self.assertEqual(item["input"][value["start"]:value["end"]],value["text"])

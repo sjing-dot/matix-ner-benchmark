@@ -182,12 +182,38 @@ def _rate(count: int, total: int) -> float | None:
     return count / total if total else None
 
 
+def slot_accuracies(metrics):
+    """Derive whole-field counts from current or archived evaluator counters."""
+    populated = metrics["expected_slot_count"]
+    correct = metrics["exact_slot_count"]
+    observed = metrics["observed_absent_slot_count"]
+    absent = observed + metrics["failed_absent_slot_count"]
+    empty = observed - metrics["unexpected_slot_count"]
+    return {
+        "requested_slot_count": populated + absent,
+        "correct_requested_slot_count": correct + empty,
+        "incorrect_requested_slot_count": populated + absent - correct - empty,
+        "populated_slot_count": populated,
+        "correct_populated_slot_count": correct,
+        "incorrect_populated_slot_count": populated - correct,
+        "absent_slot_count": absent,
+        "correct_absent_slot_count": empty,
+        "incorrect_absent_slot_count": absent - empty,
+        "all_slot_accuracy": _rate(correct + empty, populated + absent),
+        "populated_slot_accuracy": _rate(correct, populated),
+        "absent_slot_accuracy": _rate(empty, absent),
+        "observed_absent_slot_accuracy": _rate(empty, observed),
+    }
+
+
 def aggregate_metrics(results: Iterable[SampleResult]) -> dict[str, int | float | None]:
     """Pool counts before computing rates. Unobserved rates are None."""
     tp = fp = fn = 0
     samples = failures = exact = 0
     empty = correct_empty = false_empty = nonempty_success = 0
     counts = Counter()
+    macro_sum = 0.0
+    zero_slots = nonempty_exact = 0
     for result in results:
         samples += 1
         failures += result.failed
@@ -198,19 +224,33 @@ def aggregate_metrics(results: Iterable[SampleResult]) -> dict[str, int | float 
         elif not result.failed:
             nonempty_success += 1
             false_empty += result.predicted_empty
+        nonempty_exact += result.exact_match and not result.expected_empty
+        requested = correct = 0
         for slot in result.slots.values():
+            requested += slot.status != "unrequested"
+            correct += slot.status in ("exact", "correct_absence")
             tp += slot.tp
             fp += slot.fp
             fn += slot.fn
             counts[slot.status] += 1
+        if requested:
+            macro_sum += correct / requested
+        else:
+            zero_slots += 1
 
     populated = counts["exact"] + counts["missing"] + counts["incorrect"] + counts["failed"]
     observed_absent = counts["correct_absence"] + counts["unexpected"]
     precision = _rate(tp, tp + fp)
     if precision is None and fn:
         precision = 0.0
-    return {
+    metrics = {
         "sample_count": samples,
+        "zero_requested_slot_sample_count": zero_slots,
+        "request_macro_slot_accuracy": _rate(macro_sum, samples - zero_slots),
+        "request_exact_accuracy": _rate(exact, samples),
+        "nonempty_request_count": samples - empty,
+        "correct_nonempty_request_count": nonempty_exact,
+        "nonempty_request_exact_accuracy": _rate(nonempty_exact, samples - empty),
         "tp": tp,
         "fp": fp,
         "fn": fn,
@@ -229,7 +269,6 @@ def aggregate_metrics(results: Iterable[SampleResult]) -> dict[str, int | float 
         "expected_empty_sample_count": empty,
         "correct_empty_sample_count": correct_empty,
         "false_empty_sample_count": false_empty,
-        "exact_slot_accuracy": _rate(counts["exact"], populated),
         "missing_slot_rate": _rate(counts["missing"], populated),
         "incorrect_value_rate": _rate(counts["incorrect"], populated),
         "absent_slot_fpr": _rate(counts["unexpected"], observed_absent),
@@ -241,6 +280,9 @@ def aggregate_metrics(results: Iterable[SampleResult]) -> dict[str, int | float 
         "false_empty_prediction_rate": _rate(false_empty, nonempty_success),
         "inference_failure_rate": _rate(failures, samples),
     }
+    metrics.update(slot_accuracies(metrics))
+    metrics["exact_slot_accuracy"] = metrics["populated_slot_accuracy"]
+    return metrics
 
 
 def latency_metrics(latencies_ms: Sequence[float]) -> dict[str, float | None]:

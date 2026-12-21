@@ -142,7 +142,7 @@ def _slot_summary(group: list[tuple[EvaluationResult, str]]) -> dict[str, Any]:
         summary[mode] = {
             key: value for key, value in metrics.items()
             if key in {"tp", "fp", "fn", "incorrect_value_rate"}
-            or key.startswith("micro_") or "slot" in key
+            or key.startswith("micro_") or ("slot" in key and "sample" not in key and "macro" not in key)
         }
     return summary
 

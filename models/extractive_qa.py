@@ -72,6 +72,8 @@ class ExtractiveQA(BaseNERModel):
         self.forward_calls = 0
 
     def questions(self, inputs):
+        if getattr(self,"prompts",None) is not None:
+            return [self.prompts[slot] for slot in inputs.to_extract]
         return [question(slot, inputs.to_extract) for slot in inputs.to_extract]
 
     def encode(self, questions, message):

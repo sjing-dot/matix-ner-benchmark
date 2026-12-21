@@ -4,7 +4,7 @@ from math import isfinite
 
 import torch
 
-from experiments.labels import translate
+from schemas.labels import translate
 from models.context import prepare
 from models.text_offsets import preprocess, source_span
 from models.base import BaseNERModel, NERInput, NEROutput
@@ -83,6 +83,11 @@ class GLiNER2Model(BaseNERModel):
         if not inputs.to_extract:
             return {}
         fields = schema_fields(inputs,self.settings)
+        # The development export preserves field status, without previous values.
+        prefixes = getattr(self, "history_prefixes", {})
+        if self.settings.context == "aware" and prefixes:
+            fields = {(prefixes[slot]+" " if slot in prefixes else "")+name: (slot,desc)
+                      for name,(slot,desc) in fields.items()}
         current = inputs
         intervals = None
         if self.settings.preprocessing != "raw":

@@ -6,7 +6,6 @@ import logging
 import math
 import csv
 import random
-import shutil
 import signal
 import subprocess
 import sys
@@ -18,9 +17,11 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
-from experiments.finetuning import (
-    GIB, MODELS, ROOT, RUNS, append, assets, atomic, collate, dataset, digest,
-    environment, initialise, load_weights, memory, metrics, predict, preflight,
+from evaluation.reporting import headline
+from evaluation.runner import metrics
+from training.finetuning import (
+    GIB, MODELS, ROOT, RUNS, append, training_inputs, atomic, collate, digest,
+    environment, initialise, load_weights, memory, predict, preflight,
     read, require, save, select_device,
 )
 
@@ -33,6 +34,7 @@ LOG = logging.getLogger("local.training")
 def arguments(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model", choices=MODELS, default="saudi")
+    p.add_argument("--schema", choices=("readable","descriptive"), help="controlled input profile and final-epoch calibration")
     p.add_argument("--device", choices=("auto","mps","cpu"), default="auto")
     p.add_argument("--training-method", choices=("full","partial","frozen","lora"))
     p.add_argument("--tokenizer", choices=("v2","original"))
@@ -84,7 +86,7 @@ def resume_path(parent, choice):
                 and (x/"latest_checkpoint/state.pt").is_file() and not (x/"selection.json").exists()]
         require(runs, f"No unfinished checkpoint under {parent}. Start a new run without --resume.")
         run = max(runs,key=lambda x:int(x.name[4:]))
-    require(not (run/"selection.json").exists(), "Run already completed. Use evaluate_finetuned.py.")
+    require(not (run/"selection.json").exists(), "Run already completed. Use compare_models.py.")
     require((run/"latest_checkpoint/state.pt").is_file(), f"No resumable state in {run}")
     return run
 
@@ -121,20 +123,25 @@ def calibrate(run, config, path, records):
     """Rebuild the selected model on CPU before reading any development examples."""
     opts = config["options"]
     model,base = initialise(path,opts["tokenizer"],opts["training_method"])
-    file = run/"best_checkpoint/weights.pt"
+    controlled = bool(config.get("schema"))
+    file = run/("latest_checkpoint/state.pt" if controlled else "best_checkpoint/weights.pt")
     chosen = load_weights(model,file)
-    require(chosen["config_hash"]==digest(run/"config.json"),"Mismatched best checkpoint")
+    require(chosen["config_hash"]==digest(run/"config.json"),"Mismatched calibration checkpoint")
     model.eval()
     settings = config["assets"]["settings"]
-    grid = sorted({settings["threshold"],.1,.2,.3,.4,.5,.6,.7,.8,.9,.95,.99,1.})
+    grid = ([.50,.60,.65,.70,.75,.80,.85,.90] if controlled else
+            sorted({settings["threshold"],.1,.2,.3,.4,.5,.6,.7,.8,.9,.95,.99,1.}))
     scores = []
     for threshold in tqdm(grid,desc="CPU validation thresholds",mininterval=2):
         results = predict(base,settings,threshold,records)
         scores.append(dict(threshold=threshold,**metrics(results)))
         save(run/"calibration.json",scores)
+        print(f"Validation {threshold:g} {headline(scores[-1])}", flush=True)
     best,safe = choose_thresholds(scores)
-    selection = dict(epoch=chosen["epoch"], validation_f1=chosen["f1"],
-                     config_hash=chosen["config_hash"], best_sha256=digest(file),
+    epoch = chosen["progress"]["epoch"]-1 if controlled else chosen["epoch"]
+    selection = dict(epoch=epoch, validation_f1=best["f1"] if controlled else chosen["f1"],
+                     config_hash=chosen["config_hash"], weights=str(file.relative_to(run)),
+                     sha256=digest(file), fixed=.60,
                      original=settings["threshold"], calibrated=best["threshold"],
                      conservative=safe["threshold"], validation_fpr=safe["fpr"],
                      source="synthetic V2 validation only", tokenizer=opts["tokenizer"])
@@ -226,8 +233,9 @@ def fit(run, config, model, base, data, resume):
                                  epoch=state["best_epoch"],f1=state["best_f1"]))
         if state["history"]:
             def write_history(tmp):
+                fields = dict.fromkeys(k for row in state["history"] for k in row)
                 for row in state["history"]:
-                    append(tmp,row)
+                    append(tmp,fields | row)
             atomic(run/"validation_metrics.csv",write_history)
 
     if resume:
@@ -241,7 +249,7 @@ def fit(run, config, model, base, data, resume):
         print("\nStopping at the next safe update boundary. Press again to stop immediately.",flush=True)
     signal.signal(signal.SIGINT,interrupt)
     moving = deque(maxlen=30)
-    while state["epoch"]<=opts["epochs"] and state["stale"]<opts["patience"]:
+    while state["epoch"]<=opts["epochs"] and (config.get("schema") or state["stale"]<opts["patience"]):
         epoch = state["epoch"]
         epoch_start = time.monotonic()
         carried = state["epoch_seconds"]
@@ -328,8 +336,7 @@ def fit(run, config, model, base, data, resume):
         publish_epoch()
         LOG.info("Epoch %s %s",epoch,row)
         print(f"Epoch {epoch} train {row['train_loss']:.4f} val {row['validation_loss']:.4f} "
-              f"F1 {row['f1']:.2%} P {row['precision']:.2%} R {row['recall']:.2%} "
-              f"exact {row['request_accuracy']:.2%} FPR {row['fpr']:.2%} "
+              f"{headline(row)} "
               f"lr {row['lr']:.2g} RSS {row['rss_mib']} MiB ({row['epoch_s']}s)",flush=True)
         if stop:
             raise KeyboardInterrupt
@@ -359,8 +366,11 @@ def run_training(args, parent, run):
           f"device={device} {args.model} {opts['training_method']} {opts['tokenizer']}",flush=True)
     if run:
         save(run/("resume_environment.json" if saved else "environment.json"),env)
-    path, info = assets(args.model)
-    data,manifest = dataset(info)
+    schema = args.schema
+    if saved:
+        require(schema is None or schema==saved.get("schema"), "Resume with the original schema")
+        schema = saved.get("schema")
+    path, info, (data,manifest) = training_inputs(args.model,schema)
     random.seed(opts["seed"])
     np.random.seed(opts["seed"])
     torch.manual_seed(opts["seed"])
@@ -371,6 +381,8 @@ def run_training(args, parent, run):
                   trainable=trainable,total=total,optimizer="AdamW",clip=1.,workers=0,
                   effective_batch=opts["batch_size"]*opts["gradient_accumulation"],
                   validation_threshold=info["settings"]["threshold"],versions=env["versions"])
+    if schema:
+        config["schema"] = schema
     if saved:
         require(config==saved,"Configuration, dependency, model or data hash changed. Use a fresh run.")
     print(json.dumps(manifest["counts"],ensure_ascii=False))
@@ -451,13 +463,13 @@ def main(argv=None):
             raise
     if args.evaluate_after_training:
         # Execute a clean CPU process after releasing training and accelerator memory.
-        cmd = [sys.executable,str(ROOT/"evaluate_finetuned.py"),"--run-dir",str(run)]
+        cmd = [sys.executable,str(ROOT/"compare_models.py"),"--run-dir",str(run)]
         finished = subprocess.run(cmd)
         if finished.returncode:
             LOG.error("Evaluation failed after training. Exit code %s",finished.returncode)
-            sys.exit(f"Training saved. Retry evaluation with python evaluate_finetuned.py --run-dir '{run}'")
+            sys.exit(f"Training saved. Retry evaluation with python compare_models.py --run-dir '{run}'")
     else:
-        print(f"Evaluate with python evaluate_finetuned.py --run-dir '{run}'")
+        print(f"Evaluate with python compare_models.py --run-dir '{run}'")
 
 
 if __name__=="__main__":
